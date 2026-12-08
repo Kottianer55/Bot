@@ -6,7 +6,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 
-import MetaTrader5 as mt5
+#import MetaTrader5 as mt5
 import pandas as pd
 import yfinance as yf
 
