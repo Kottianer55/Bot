@@ -615,7 +615,7 @@ def main():
     #)
 
     aktueller_tag = None
-    tag_start = startwert
+    #tag_start = startwert
     tag_gesperrt = False
     letzter_schliessversuch = 0
 
