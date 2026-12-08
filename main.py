@@ -638,9 +638,9 @@ def main():
                 telegram("🤖 Bot wurde per STOP-Datei beendet.")
                 break
 
-            konto_jetzt = mt5.account_info()
-            equity = konto_jetzt.equity
-            jetzt = datetime.now(timezone.utc)
+            #konto_jetzt = mt5.account_info()
+            #equity = konto_jetzt.equity
+            #jetzt = datetime.now(timezone.utc)
 
             if jetzt.date() != aktueller_tag:
                 aktueller_tag = jetzt.date()
