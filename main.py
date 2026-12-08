@@ -602,17 +602,17 @@ def main():
         return
 
     modus_aktiv = not (NUR_SIGNAL_MODUS or not TRADEN)
-    startwert = konto.equity
-    log(
-        f"EuroBorsa-MT5-Bot gestartet | Modus: {'NUR SIGNAL (kein MT5-Kauf/Verkauf)' if not modus_aktiv else 'AUTO-TRADING'} | "
-        f"Konto {konto.login} | Stand {startwert:.2f} {konto.currency} | Symbole: {list(aktive_symbole.keys())}",
-        "long",
-    )
-    telegram(
-        f"🤖 EuroBorsa Bot gestartet ({'NUR SIGNAL-MODUS' if not modus_aktiv else 'AUTO-TRADING'})\n"
-        f"Demokonto {konto.login}, Stand {startwert:.2f} {konto.currency}\n"
-        f"Märkte: {', '.join(aktive_symbole.keys())}"
-    )
+    #startwert = konto.equity
+    #log(
+        #f"EuroBorsa-MT5-Bot gestartet | Modus: {'NUR SIGNAL (kein MT5-Kauf/Verkauf)' if not modus_aktiv else 'AUTO-TRADING'} | "
+        #f"Konto {konto.login} | Stand {startwert:.2f} {konto.currency} | Symbole: {list(aktive_symbole.keys())}",
+        #"long",
+    #)
+    #telegram(
+        #f"🤖 EuroBorsa Bot gestartet ({'NUR SIGNAL-MODUS' if not modus_aktiv else 'AUTO-TRADING'})\n"
+        #f"Demokonto {konto.login}, Stand {startwert:.2f} {konto.currency}\n"
+        #f"Märkte: {', '.join(aktive_symbole.keys())}"
+    #)
 
     aktueller_tag = None
     tag_start = startwert
