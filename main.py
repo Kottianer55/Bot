@@ -168,15 +168,15 @@ def symbol_aufloesen(cfg):
             kandidaten.append(k)
 
     for sym in kandidaten:
-        if mt5.symbol_select(sym, True):
+        #if mt5.symbol_select(sym, True):
             return sym
 
-    alle = mt5.symbols_get() or []
+    #alle = mt5.symbols_get() or []
     suchbegriffe = [s.upper().replace("/", "") for s in kandidaten]
     for s_info in alle:
         name_clean = s_info.name.upper().replace("/", "")
         if any(sb in name_clean for sb in suchbegriffe):
-            if mt5.symbol_select(s_info.name, True):
+            #if mt5.symbol_select(s_info.name, True):
                 return s_info.name
     return None
 
