@@ -643,6 +643,7 @@ def main():
             jetzt = datetime.now(timezone.utc)
 
             if jetzt.date() != aktueller_tag:
+                equity = 10000
                 aktueller_tag = jetzt.date()
                 tag_start = equity
                 tag_gesperrt = False
