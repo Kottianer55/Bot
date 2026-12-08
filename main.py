@@ -567,15 +567,15 @@ def ausgang_melden(ticket, richtung, mt5_symbol):
 
 
 def main():
-    if not mt5.initialize():
-        print("MT5-Verbindung fehlgeschlagen:", mt5.last_error())
-        return
-
-    konto = mt5.account_info()
-    if konto.trade_mode != mt5.ACCOUNT_TRADE_MODE_DEMO:
-        log("KEIN DEMOKONTO - Abbruch zur Sicherheit.", "warnung")
-        mt5.shutdown()
-        return
+    #if not mt5.initialize():
+        #print("MT5-Verbindung fehlgeschlagen:", mt5.last_error())
+        #return
+#
+    #konto = mt5.account_info()
+    #if konto.trade_mode != mt5.ACCOUNT_TRADE_MODE_DEMO:
+        #log("KEIN DEMOKONTO - Abbruch zur Sicherheit.", "warnung")
+        #mt5.shutdown()
+        #return
 
     aktive_symbole = {}
     for asset_name, cfg in SYMBOLE.items():
