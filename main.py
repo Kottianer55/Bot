@@ -284,6 +284,7 @@ def signal_aus_dataframes(df_1h, df_4h):
 
 
 def signal_berechnen(cfg):
+    res = None
     if cfg.get("mt5_symbol"):
         #df_1h = mt5_kerzen_holen(cfg["mt5_symbol"], mt5.TIMEFRAME_H1, 300)
         #df_4h = mt5_kerzen_holen(cfg["mt5_symbol"], mt5.TIMEFRAME_H4, 150)
