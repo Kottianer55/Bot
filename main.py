@@ -1,34 +1,38 @@
 import logging
 import os
 import sys
+import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pandas as pd
 import yfinance as yf
 
-os.system("")
-
-# --- TERMINAL FARBEN (ANSI CODES - FETT & LEUCHTEND) ---
+# --- TERMINAL FARBEN ---
 FARBE_GRUEN = "\033[1;92m"
 FARBE_ROT = "\033[1;91m"
 FARBE_GELB = "\033[1;93m"
 FARBE_RESET = "\033[0m"
 
 # --- KONFIGURATION ---
-TELEGRAM_TOKEN = "9290550997:AAGxSfWwmTTXKrwiKgdBfL6jJK37MjOVhTk"
-# Mehrere Chat-IDs einfach eintragen, z. B.:
-# CHAT_IDS = ["-1005824665159", "-1005778665629"]
-CHAT_IDS = ["-1005824665159", "-1005778665629"]
+# Der Token wird NICHT ins Skript geschrieben, sondern bei Render unter "Environment" eingetragen.
+TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN", "").strip()
+STANDARD_CHAT_IDS = "6637031003,-1005778665629"   # privater Chat, Euroborsa Kanal
+ZIEL_CHAT_IDS = [
+    c.strip().strip('"').strip("'")
+    for c in (os.environ.get("CHAT_IDS") or STANDARD_CHAT_IDS).replace(";", ",").split(",")
+    if c.strip()
+]
 
-YFINANCE_AKTIV = True
 ZEIGE_ANZEIGE_JEDEN_ZYKLUS = True
-PRUEF_INTERVALL = 60          # Sekunden zwischen den Zyklen
+PRUEF_INTERVALL = 60
 STOP_DATEI = "STOP_SIGNAL_BOT.txt"
 
-# Indikator-Parameter (EuroBorsa Multi-Timeframe)
+# Indikator-Parameter
 SMA_4H_PERIODE = 50
 SMA_1H_PERIODE = 20
 RSI_PERIODE = 14
@@ -36,49 +40,26 @@ ATR_PERIODE = 14
 RSI_PULLBACK_MAX = 35.0
 RSI_LONG_MAX = 75.0
 RSI_SHORT_MIN = 25.0
-PULLBACK_4H_PUFFER = 0.98     # Max. 2 % unter 4H SMA 50 für RSI-Rebound
+PULLBACK_4H_PUFFER = 0.98
 
 SYMBOLE = {
-    "Gold (USD)": {
-        "yf_symbol": "GC=F",
-        "atr_sl_mult": 1.5,
-        "atr_tp_mult": 3.0,
-    },
-    "EUR/USD": {
-        "yf_symbol": "EURUSD=X",
-        "atr_sl_mult": 1.5,
-        "atr_tp_mult": 3.0,
-    },
-    "OIL": {
-        "yf_symbol": "CL=F",
-        "atr_sl_mult": 2.0,
-        "atr_tp_mult": 4.0,
-    },
-    "US100": {
-        "yf_symbol": "NQ=F",
-        "atr_sl_mult": 1.5,
-        "atr_tp_mult": 3.0,
-    },
-    "Bitcoin": {
-        "yf_symbol": "BTC-USD",
-        "atr_sl_mult": 2.0,
-        "atr_tp_mult": 4.0,
-    },
+    "Gold (USD)": {"yf_symbol": "GC=F", "atr_sl_mult": 1.5, "atr_tp_mult": 3.0},
+    "EUR/USD": {"yf_symbol": "EURUSD=X", "atr_sl_mult": 1.5, "atr_tp_mult": 3.0},
+    "OIL": {"yf_symbol": "CL=F", "atr_sl_mult": 2.0, "atr_tp_mult": 4.0},
+    "US100": {"yf_symbol": "NQ=F", "atr_sl_mult": 1.5, "atr_tp_mult": 3.0},
+    "Bitcoin": {"yf_symbol": "BTC-USD", "atr_sl_mult": 2.0, "atr_tp_mult": 4.0},
 }
 
 
 class FarbStreamHandler(logging.StreamHandler):
     def emit(self, record):
         msg = self.format(record)
-        stil = getattr(record, "stil", "normal")
-        if stil == "long":
-            msg = f"{FARBE_GRUEN}{msg}{FARBE_RESET}"
-        elif stil == "short":
-            msg = f"{FARBE_ROT}{msg}{FARBE_RESET}"
-        elif stil == "warnung":
-            msg = f"{FARBE_GELB}{msg}{FARBE_RESET}"
-        stream = self.stream
-        stream.write(msg + self.terminator)
+        farbe = {"long": FARBE_GRUEN, "short": FARBE_ROT, "warnung": FARBE_GELB}.get(
+            getattr(record, "stil", "normal")
+        )
+        if farbe:
+            msg = f"{farbe}{msg}{FARBE_RESET}"
+        self.stream.write(msg + self.terminator)
         self.flush()
 
 
@@ -87,9 +68,8 @@ logger.setLevel(logging.INFO)
 logger.handlers.clear()
 logger.addHandler(logging.FileHandler("bot_log_euroborsa_signale.txt", encoding="utf-8"))
 logger.addHandler(FarbStreamHandler(sys.stdout))
-formatter = logging.Formatter("%(asctime)s | %(message)s")
 for h in logger.handlers:
-    h.setFormatter(formatter)
+    h.setFormatter(logging.Formatter("%(asctime)s | %(message)s"))
 
 
 def log(nachricht, stil="normal"):
@@ -99,60 +79,18 @@ def log(nachricht, stil="normal"):
 LETZTES_TELEGRAM_SIGNAL = {}
 
 
-def env_laden():
-    pfad = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
-    werte = {}
-    if os.path.exists(pfad):
-        with open(pfad, encoding="utf-8") as f:
-            for zeile in f:
-                zeile = zeile.strip()
-                if zeile and not zeile.startswith("#") and "=" in zeile:
-                    k, v = zeile.split("=", 1)
-                    werte[k.strip()] = v.strip().strip('"').strip("'")
-    return werte
-
-
-def chat_ids_parsen(roh_wert, fallback_liste=None):
-    ergebnis = []
-    if isinstance(roh_wert, (list, tuple, set)):
-        quellen = list(roh_wert)
-    elif isinstance(roh_wert, str):
-        quellen = roh_wert.replace(";", ",").split(",")
-    else:
-        quellen = []
-
-    for eintrag in quellen:
-        cid = str(eintrag).strip().strip('"').strip("'")
-        if cid and cid not in ergebnis:
-            ergebnis.append(cid)
-
-    if not ergebnis and fallback_liste:
-        for eintrag in fallback_liste:
-            cid = str(eintrag).strip().strip('"').strip("'")
-            if cid and cid not in ergebnis:
-                ergebnis.append(cid)
-
-    return ergebnis
-
-
-_env = env_laden()
-TELEGRAM_TOKEN = _env.get("TELEGRAM_TOKEN", TELEGRAM_TOKEN)
-_env_chat_wert = _env.get("CHAT_IDS") or _env.get("CHAT_ID")
-ZIEL_CHAT_IDS = chat_ids_parsen(_env_chat_wert, CHAT_IDS)
-
-
-def telegram(text, chat_ids=None):
-    empfaenger = chat_ids_parsen(chat_ids) if chat_ids is not None else ZIEL_CHAT_IDS
-    if not TELEGRAM_TOKEN or not empfaenger:
-        return
-
+def telegram(text):
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
-    for chat_id in empfaenger:
+    for chat_id in ZIEL_CHAT_IDS:
         try:
             daten = urllib.parse.urlencode({"chat_id": chat_id, "text": text}).encode("utf-8")
-            urllib.request.urlopen(urllib.request.Request(url, data=daten), timeout=10)
+            with urllib.request.urlopen(url, data=daten, timeout=10):
+                log(f"Telegram gesendet an {chat_id}")
+        except urllib.error.HTTPError as e:
+            grund = e.read().decode("utf-8", "replace")
+            log(f"Telegram-Fehler an {chat_id}: {grund}", "warnung")
         except Exception as e:
-            log(f"Telegram-Fehler an Chat-ID {chat_id} ({type(e).__name__}) - Token und Chat-ID prüfen", "warnung")
+            log(f"Telegram-Fehler an {chat_id}: {type(e).__name__}", "warnung")
 
 
 def yf_kerzen_holen(yf_symbol, intervall="1h"):
@@ -162,20 +100,16 @@ def yf_kerzen_holen(yf_symbol, intervall="1h"):
             return None
         if isinstance(df.columns, pd.MultiIndex):
             df.columns = df.columns.get_level_values(0)
-        df = df.rename(columns={
-            "Open": "open",
-            "High": "high",
-            "Low": "low",
-            "Close": "close",
-            "Volume": "tick_volume",
-        })
+        df = df.rename(columns={"Open": "open", "High": "high", "Low": "low",
+                                "Close": "close", "Volume": "tick_volume"})
         df = df.reset_index()
         zeit_spalte = "Datetime" if "Datetime" in df.columns else "Date"
         df["time"] = pd.to_datetime(df[zeit_spalte])
         if len(df) < 65:
             return None
         return df.iloc[:-1].reset_index(drop=True)
-    except Exception:
+    except Exception as e:
+        log(f"Kursdaten-Fehler {yf_symbol}: {type(e).__name__}", "warnung")
         return None
 
 
@@ -183,9 +117,8 @@ def berechne_rsi(series, window=14):
     delta = series.diff()
     gain = delta.where(delta > 0, 0.0).rolling(window=window).mean()
     loss = (-delta.where(delta < 0, 0.0)).rolling(window=window).mean()
-    rs = gain / loss.replace(0, pd.NA)
-    rsi = 100.0 - (100.0 / (1.0 + rs))
-    return rsi.fillna(50.0)
+    rs = gain / loss.replace(0, float("nan"))
+    return (100.0 - (100.0 / (1.0 + rs))).fillna(50.0)
 
 
 def berechne_atr(df, window=14):
@@ -200,168 +133,137 @@ def berechne_atr(df, window=14):
     return tr.rolling(window=window).mean()
 
 
-def signal_aus_dataframes(df_1h, df_4h):
+def signal_berechnen(cfg):
+    df_1h = yf_kerzen_holen(cfg["yf_symbol"], "1h")
+    df_4h = yf_kerzen_holen(cfg["yf_symbol"], "4h")
     if df_1h is None or df_4h is None:
         return None
 
-    df_4h = df_4h.copy()
-    df_1h = df_1h.copy()
-    df_4h["sma_50"] = df_4h["close"].rolling(window=SMA_4H_PERIODE).mean()
-    df_1h["sma_20"] = df_1h["close"].rolling(window=SMA_1H_PERIODE).mean()
+    df_4h["sma_50"] = df_4h["close"].rolling(SMA_4H_PERIODE).mean()
+    df_1h["sma_20"] = df_1h["close"].rolling(SMA_1H_PERIODE).mean()
     df_1h["rsi"] = berechne_rsi(df_1h["close"], RSI_PERIODE)
     df_1h["atr"] = berechne_atr(df_1h, ATR_PERIODE)
-
     if df_4h["sma_50"].isna().iloc[-1] or df_1h["atr"].isna().iloc[-1]:
         return None
 
     preis_4h = float(df_4h["close"].iloc[-1])
     sma_4h = float(df_4h["sma_50"].iloc[-1])
-    trend_4h_long = preis_4h > sma_4h
-    trend_4h_short = preis_4h < sma_4h
-
     preis_1h = float(df_1h["close"].iloc[-1])
     sma_1h = float(df_1h["sma_20"].iloc[-1])
     rsi_1h = float(df_1h["rsi"].iloc[-1])
-    atr_1h = float(df_1h["atr"].iloc[-1])
 
-    trend_long_setup = trend_4h_long and (preis_1h > sma_1h) and (rsi_1h < RSI_LONG_MAX)
-    pullback_long_setup = (rsi_1h <= RSI_PULLBACK_MAX) and (preis_4h >= sma_4h * PULLBACK_4H_PUFFER)
-    erfuellt_short = trend_4h_short and (preis_1h < sma_1h) and (rsi_1h > RSI_SHORT_MIN)
+    trend_long = preis_4h > sma_4h and preis_1h > sma_1h and rsi_1h < RSI_LONG_MAX
+    pullback_long = rsi_1h <= RSI_PULLBACK_MAX and preis_4h >= sma_4h * PULLBACK_4H_PUFFER
+    short = preis_4h < sma_4h and preis_1h < sma_1h and rsi_1h > RSI_SHORT_MIN
 
-    richtung = 0
-    setup_label = "NEUTRAL"
-    if trend_long_setup or pullback_long_setup:
+    richtung, setup = 0, "NEUTRAL"
+    if trend_long or pullback_long:
         richtung = 1
-        setup_label = "PULLBACK/RSI (STEIGEND)" if (pullback_long_setup and not trend_long_setup) else "TREND/LONG (STEIGEND)"
-    elif erfuellt_short:
-        richtung = -1
-        setup_label = "TREND/SHORT (FALLEND)"
+        setup = "TREND/LONG (STEIGEND)" if trend_long else "PULLBACK/RSI (STEIGEND)"
+    elif short:
+        richtung, setup = -1, "TREND/SHORT (FALLEND)"
 
     return {
         "richtung": richtung,
-        "setup": setup_label,
+        "setup": setup,
         "close_1h": preis_1h,
         "rsi_1h": rsi_1h,
-        "atr_1h": atr_1h,
-        "trend_4h_long": trend_4h_long,
+        "atr_1h": float(df_1h["atr"].iloc[-1]),
+        "trend_4h_long": preis_4h > sma_4h,
         "kerze_zeit": df_1h["time"].iloc[-1],
+        "quelle": f"yfinance ({cfg['yf_symbol']})",
     }
 
 
-def signal_berechnen(cfg):
-    if not YFINANCE_AKTIV or not cfg.get("yf_symbol"):
-        return None
-    df_1h = yf_kerzen_holen(cfg["yf_symbol"], intervall="1h")
-    df_4h = yf_kerzen_holen(cfg["yf_symbol"], intervall="4h")
-    res = signal_aus_dataframes(df_1h, df_4h)
-    if res is not None:
-        res["quelle"] = f"yfinance ({cfg['yf_symbol']})"
-        return res
-    return None
-
-
 def anzeige_ausgeben(asset_name, sig):
-    richtung = sig["richtung"]
-    if richtung == 1:
-        richtung_txt, stil, pfeil = "STEIGEND / LONG (KAUFEN)", "long", "🟢"
-    elif richtung == -1:
-        richtung_txt, stil, pfeil = "FALLEND / SHORT (VERKAUFEN)", "short", "🔴"
-    else:
-        richtung_txt, stil, pfeil = "NEUTRAL / KEIN SIGNAL", "normal", "⚪"
-
-    trend_4h = "STEIGEND (über SMA50)" if sig["trend_4h_long"] else "FALLEND (unter SMA50)"
-    log(
-        f"[SIGNAL-SCAN] {pfeil} {asset_name} [{sig['quelle']}] | "
-        f"Richtung: {richtung_txt} ({sig['setup']}) | Kurs 1H: {sig['close_1h']:.4f} | "
-        f"4H: {trend_4h} | RSI: {sig['rsi_1h']:.1f}",
-        stil,
-    )
+    text, stil = {
+        1: ("🟢 STEIGEND / LONG", "long"),
+        -1: ("🔴 FALLEND / SHORT", "short"),
+        0: ("⚪ NEUTRAL", "normal"),
+    }[sig["richtung"]]
+    log(f"[SCAN] {asset_name}: {text} | Kurs {sig['close_1h']:.4f} | RSI {sig['rsi_1h']:.1f}", stil)
 
 
 def signal_melden(asset_name, cfg, sig):
     richtung = sig["richtung"]
-    if richtung == 0:
+    signatur = (str(sig["kerze_zeit"]), richtung, sig["setup"])
+    if richtung == 0 or LETZTES_TELEGRAM_SIGNAL.get(asset_name) == signatur:
         return
-    if richtung == 1:
-        aktion_txt, stil, emoji = "KAUFEN / LONG (STEIGEND)", "long", "🟢"
-        sl = sig["close_1h"] - (cfg["atr_sl_mult"] * sig["atr_1h"])
-        tp = sig["close_1h"] + (cfg["atr_tp_mult"] * sig["atr_1h"])
-    else:
-        aktion_txt, stil, emoji = "VERKAUFEN / SHORT (FALLEND)", "short", "🔴"
-        sl = sig["close_1h"] + (cfg["atr_sl_mult"] * sig["atr_1h"])
-        tp = sig["close_1h"] - (cfg["atr_tp_mult"] * sig["atr_1h"])
+    LETZTES_TELEGRAM_SIGNAL[asset_name] = signatur
 
-    log(
-        f"SIGNAL [{sig['setup']}] {aktion_txt} {asset_name} [{sig['quelle']}] | "
-        f"Kurs: {sig['close_1h']:.4f} | SL-Richtwert: {sl:.4f} | TP-Richtwert: {tp:.4f} | RSI: {sig['rsi_1h']:.1f}",
-        stil,
+    emoji = "🟢" if richtung == 1 else "🔴"
+    aktion = "KAUFEN / LONG (STEIGEND)" if richtung == 1 else "VERKAUFEN / SHORT (FALLEND)"
+    sl = sig["close_1h"] - richtung * cfg["atr_sl_mult"] * sig["atr_1h"]
+    tp = sig["close_1h"] + richtung * cfg["atr_tp_mult"] * sig["atr_1h"]
+    trend = "BULLISCH 📈" if sig["trend_4h_long"] else "BÄRISCH 📉"
+    telegram(
+        f"{emoji} EUROBORSA SIGNAL ({sig['setup']})\n"
+        f"Asset: {asset_name} [{sig['quelle']}]\n"
+        f"Richtung: {aktion}\n"
+        f"4H-Trend: {trend} | 1H-RSI: {sig['rsi_1h']:.1f}\n"
+        f"Kurs: {sig['close_1h']:.4f}\n"
+        f"SL-Richtwert: {sl:.4f}\n"
+        f"TP-Richtwert: {tp:.4f}"
     )
 
-    signatur = (str(sig["kerze_zeit"]), richtung, sig["setup"])
-    if LETZTES_TELEGRAM_SIGNAL.get(asset_name) != signatur:
-        LETZTES_TELEGRAM_SIGNAL[asset_name] = signatur
-        trend_txt = "BULLISCH 📈" if sig["trend_4h_long"] else "BÄRISCH 📉"
-        telegram(
-            f"{emoji} EUROBORSA SIGNAL ({sig['setup']})\n"
-            f"Asset: {asset_name} [{sig['quelle']}]\n"
-            f"Richtung: {aktion_txt}\n"
-            f"4H-Trend: {trend_txt} | 1H-RSI: {sig['rsi_1h']:.1f}\n"
-            f"Kurs: {sig['close_1h']:.4f}\n"
-            f"SL-Richtwert: {sl:.4f}\n"
-            f"TP-Richtwert: {tp:.4f}"
-        )
+
+class Lebenszeichen(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"OK")
+
+    def do_HEAD(self):
+        self.send_response(200)
+        self.end_headers()
+
+    def log_message(self, *args):
+        pass
+
+
+def webserver_starten():
+    # Nur noetig, wenn das Skript bei Render als "Web Service" laeuft
+    port = os.environ.get("PORT")
+    if port:
+        server = HTTPServer(("0.0.0.0", int(port)), Lebenszeichen)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
 
 
 def main():
-    aktive_symbole = {}
-    for asset_name, cfg in SYMBOLE.items():
-        if cfg.get("yf_symbol"):
-            aktive_symbole[asset_name] = dict(cfg)
-        else:
-            log(f"Hinweis: '{asset_name}' hat kein yf_symbol, überspringe.", "warnung")
+    if not TELEGRAM_TOKEN:
+        log("TELEGRAM_TOKEN fehlt: bei Render unter Environment eintragen", "warnung")
+        sys.exit(1)
 
-    if not aktive_symbole:
-        log("Keines der konfigurierten Symbole verfügbar. Abbruch.", "warnung")
-        return
-
-    jetzt_start = datetime.now(timezone.utc)
-    log(
-        f"EuroBorsa-Signal-Bot gestartet ({jetzt_start.strftime('%Y-%m-%d %H:%M UTC')}) | "
-        f"Symbole: {list(aktive_symbole.keys())} | Chats: {len(ZIEL_CHAT_IDS)}",
-        "long",
-    )
+    webserver_starten()
+    jetzt = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    log(f"Signal-Bot gestartet ({jetzt}) | Chats: {ZIEL_CHAT_IDS}", "long")
     telegram(
         f"🤖 EuroBorsa Signal-Bot gestartet\n"
-        f"Märkte: {', '.join(aktive_symbole.keys())}\n"
+        f"Märkte: {', '.join(SYMBOLE)}\n"
         f"Aktive Chat-IDs: {len(ZIEL_CHAT_IDS)}"
     )
 
-    letzte_kerze = {k: None for k in aktive_symbole}
+    letzte_kerze = {name: None for name in SYMBOLE}
+    while True:
+        if os.path.exists(STOP_DATEI):
+            os.remove(STOP_DATEI)
+            telegram("🤖 EuroBorsa Signal-Bot wurde per STOP-Datei beendet.")
+            break
 
-    try:
-        while True:
-            if os.path.exists(STOP_DATEI):
-                log("STOP-Datei gefunden: beende Signal-Bot", "warnung")
-                os.remove(STOP_DATEI)
-                telegram("🤖 EuroBorsa Signal-Bot wurde per STOP-Datei beendet.")
-                break
-
-            for asset_name, cfg in aktive_symbole.items():
+        for name, cfg in SYMBOLE.items():
+            try:
                 sig = signal_berechnen(cfg)
                 if sig is None:
                     continue
-
                 if ZEIGE_ANZEIGE_JEDEN_ZYKLUS:
-                    anzeige_ausgeben(asset_name, sig)
+                    anzeige_ausgeben(name, sig)
+                if sig["kerze_zeit"] != letzte_kerze[name]:
+                    letzte_kerze[name] = sig["kerze_zeit"]
+                    signal_melden(name, cfg, sig)
+            except Exception as e:
+                log(f"Fehler bei {name}: {type(e).__name__}: {e}", "warnung")
 
-                if sig["kerze_zeit"] != letzte_kerze[asset_name]:
-                    letzte_kerze[asset_name] = sig["kerze_zeit"]
-                    if sig["richtung"] != 0:
-                        signal_melden(asset_name, cfg, sig)
-
-            time.sleep(PRUEF_INTERVALL)
-    except KeyboardInterrupt:
-        log("Signal-Bot manuell gestoppt", "warnung")
+        time.sleep(PRUEF_INTERVALL)
 
 
 if __name__ == "__main__":
